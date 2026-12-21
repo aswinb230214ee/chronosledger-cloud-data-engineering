@@ -1,95 +1,190 @@
 # ChronosLedger — Event-Driven Order Reconciliation & SLA Lakehouse
 
-A beginner-friendly implementation of the NIT Calicut Cloud & Data Engineering use case.
+[![Tests](https://github.com/aswinb230214ee/chronosledger-cloud-data-engineering/actions/workflows/tests.yml/badge.svg)](https://github.com/aswinb230214ee/chronosledger-cloud-data-engineering/actions/workflows/tests.yml)
 
-## Current milestone: local pipeline
-This starter implements:
-- deterministic Batch 1 / Batch 2 generation from the four Olist CSV files
-- delayed payments, replayed duplicate payments, synthetic orphan payments and invalid rows
-- row-level quarantine with `error_reason`
-- natural-key deduplication
-- order/payment reconciliation and delivery SLA calculations
-- state/month KPI and payment-method aggregate outputs
-- automated tests
+A cloud-data-engineering project based on the NIT Calicut ChronosLedger use case and the Olist Brazilian E-Commerce public dataset. The local implementation simulates incremental order and payment ingestion, validates records, quarantines invalid rows, deduplicates by natural keys, reconciles financial totals, calculates delivery SLAs, and produces Parquet analytical outputs.
 
-AWS deployment (S3, SQS, Lambda, Glue, Athena, Terraform and GitHub OIDC) is the next milestone. Do not claim AWS deployment until those resources have actually been provisioned and tested.
+> **Project status:** The Python pipeline and local automated tests run locally. The AWS architecture in this repository is a design target, not a deployed environment. Do not interpret the architecture diagram or SQL templates as proof of live AWS resources.
 
-## 1. Requirements
-- Python 3.10 or newer
-- Git
-- Olist Brazilian E-Commerce dataset: https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce
+## Problem being addressed
 
-Download and extract the dataset. Put these four files in `data/raw/`:
+E-commerce order, item, customer, and payment records may arrive in separate batches. Payment confirmations can be delayed, retries can replay duplicate records, malformed rows can arrive, and some payments may refer to orders that do not exist. ChronosLedger simulates these conditions and produces traceable reconciliation and SLA outputs.
+
+## Implemented capabilities
+
+- Deterministic Batch 1 / Batch 2 generation from the four required Olist CSV files.
+- Delayed payment simulation, replayed payment rows, synthetic orphan payments, and injected invalid rows.
+- Row-level validation with an `error_reason` quarantine column.
+- Natural-key deduplication for orders, items, payments, and customers.
+- Separate pre-aggregation of items and payments before joining, avoiding many-to-many total inflation.
+- Order reconciliation statuses: `MATCHED`, `UNPAID_PENDING`, `AMOUNT_MISMATCH`, and `ORPHAN_PAYMENT`.
+- Delivery lateness and delay-day calculations, with null SLA values when delivery date is missing.
+- Parquet silver and gold outputs, monthly/state KPIs, and payment-method breakdown.
+- Automated unit and end-to-end tests.
+
+## Architecture
+
+### Local implementation (currently runnable)
+
+```mermaid
+flowchart TD
+    A[Olist CSV dataset] --> B[Deterministic batch splitter]
+    B --> C[Batch 1]
+    B --> D[Batch 2: delayed, replayed, orphan and invalid rows]
+    C --> E[Python validation and deduplication]
+    D --> E
+    E --> F[Silver Parquet tables]
+    E --> G[Quarantine Parquet records with error_reason]
+    F --> H[Reconciliation and SLA calculations]
+    H --> I[Gold fact and KPI Parquet tables]
+    I --> J[Local verification and SQL-ready analytical data]
+```
+
+### Intended AWS architecture (design only; not deployed)
+
+```mermaid
+flowchart TD
+    A[Batch uploader] --> B[S3 bronze prefix]
+    B -->|ObjectCreated notification| C[SQS ingestion queue]
+    C --> D[Lambda event registrar]
+    D --> E[(DynamoDB batch/file registry)]
+    E --> F{All required batch files complete?}
+    F -->|No| E
+    F -->|Yes| G[Managed reconciliation / ETL job]
+    G --> H[S3 silver prefix]
+    G --> I[S3 quarantine prefix]
+    G --> J[S3 gold prefix]
+    J --> K[Glue Data Catalog]
+    K --> L[Amazon Athena]
+    C -->|Repeated failures| M[SQS dead-letter queue]
+```
+
+The AWS flow is a proposed design. It has not been provisioned or demonstrated in AWS. Batch-completion coordination is required so that reconciliation does not run against a partially uploaded batch.
+
+## Technology stack
+
+| Area | Technology | Current status |
+|---|---|---|
+| Data preparation | Python, Pandas | Implemented locally |
+| Columnar storage | PyArrow / Parquet | Implemented locally |
+| Testing | Pytest | Implemented locally |
+| Cloud object storage | Amazon S3 | Planned |
+| Event queue and failure handling | Amazon SQS + DLQ | Planned |
+| Event processing | AWS Lambda | Planned |
+| Batch state tracking | Amazon DynamoDB | Planned |
+| Catalog and SQL | AWS Glue Data Catalog + Athena | SQL templates prepared; cloud tables not deployed |
+| Infrastructure as Code | Terraform | Design/planning stage |
+| CI | GitHub Actions | Workflow included in this repository |
+
+## Dataset
+
+Download the [Olist Brazilian E-Commerce dataset from Kaggle](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce). Place these four files directly inside `data/raw/`:
+
 - `olist_orders_dataset.csv`
 - `olist_order_items_dataset.csv`
 - `olist_order_payments_dataset.csv`
 - `olist_customers_dataset.csv`
 
-Do not commit the CSV dataset to GitHub.
+The CSV data is not committed to this repository. Follow Kaggle's dataset terms when downloading and using it.
 
-## 2. Setup (Windows PowerShell)
+## Run locally on Windows PowerShell
+
+The commands below use the virtual-environment Python executable directly. This avoids depending on global Python PATH configuration or PowerShell script activation.
+
 ```powershell
-py -3 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-pip install -r requirements.txt
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-If PowerShell blocks activation, run:
+Put the four CSV files in `data/raw/`, then generate the batches:
+
 ```powershell
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-.\.venv\Scripts\Activate.ps1
+.\.venv\Scripts\python.exe scripts/prepare_batches.py --input-dir data/raw --output-dir data/batches
 ```
 
-## 3. Generate the two incremental batches
+Process Batch 1 and Batch 2 in order:
+
 ```powershell
-python scripts/prepare_batches.py --input-dir data/raw --output-dir data/batches
+.\.venv\Scripts\python.exe scripts/run_pipeline.py --batch-dir data/batches/batch_1 --output-dir output
+.\.venv\Scripts\python.exe scripts/run_pipeline.py --batch-dir data/batches/batch_2 --output-dir output
 ```
 
-The script uses a fixed random seed so the batches are reproducible. Batch 1 contains all orders, items and customers plus 90% of payments. Batch 2 contains the delayed 10%, a 5% replay of Batch 1 payments, synthetic orphan payments and injected invalid rows.
+Replay Batch 2 to exercise the idempotency path:
 
-## 4. Run the pipeline
 ```powershell
-python scripts/run_pipeline.py --batch-dir data/batches/batch_1 --output-dir output
-python scripts/run_pipeline.py --batch-dir data/batches/batch_2 --output-dir output
+.\.venv\Scripts\python.exe scripts/run_pipeline.py --batch-dir data/batches/batch_2 --output-dir output
 ```
 
-Run Batch 2 a second time to test idempotency:
+Run automated tests:
+
 ```powershell
-python scripts/run_pipeline.py --batch-dir data/batches/batch_2 --output-dir output
+.\.venv\Scripts\python.exe -m pytest -v
 ```
 
-Outputs:
+Build the order-level transition report and verify the Parquet outputs:
+
+```powershell
+.\.venv\Scripts\python.exe scripts/build_transition_audit.py
+.\.venv\Scripts\python.exe scripts/verify_outputs.py
+```
+
+## Output layout
+
 ```text
 output/
-  silver/                  # deduplicated Parquet tables
-  quarantine/              # invalid rows with error_reason
-  gold/
-    fact_order_reconciliation/
-    agg_state_monthly_kpis/
-    payment_method_breakdown/
-  reports/                 # JSON processing metrics
+├── silver/
+│   ├── orders/
+│   ├── order_items/
+│   ├── payments/
+│   └── customers/
+├── quarantine/
+│   └── <table>/                 # Parquet records with error_reason
+├── gold/
+│   ├── fact_order_reconciliation/
+│   ├── agg_state_monthly_kpis/
+│   └── payment_method_breakdown/
+└── reports/
+    ├── batch_1_metrics.json
+    ├── batch_2_metrics.json
+    ├── transition_summary.json
+    └── order_status_transitions.csv
 ```
 
-The Parquet writer uses Hive-style `purchase_year` and `purchase_month` partitions for order-based tables. Tables are rewritten deterministically in this local starter to provide safe repeatable results. This is not a concurrent multi-writer transaction system; AWS production implementation will use an appropriate transactional/upsert design.
+## Data quality and reconciliation rules
 
-## 5. Run tests
-```powershell
-pytest -q
-```
+| Table | Natural key |
+|---|---|
+| Orders | `order_id` |
+| Order items | (`order_id`, `order_item_id`) |
+| Payments | (`order_id`, `payment_sequential`) |
+| Customers | `customer_id` |
 
-## 6. Important interpretation
-- `ORPHAN_PAYMENT` means a valid payment whose `order_id` is absent from the orders table.
-- Invalid rows are quarantined and are not included in clean silver tables.
-- The use case asks for a fact table with one row per order, while also classifying orphan payments. This implementation includes orphan-only rows in the fact output so they remain visible; such rows have no order attributes.
-- A missing payment is treated as `UNPAID_PENDING`.
-- Reconciliation aggregates items and payments separately before joining, preventing many-to-many total inflation.
-- Unique customers use `customer_unique_id`, not per-order `customer_id`.
+Expected order value is calculated as `SUM(price + freight_value)` after item aggregation. Paid value is calculated as `SUM(payment_value)` after payment aggregation. The two aggregates are joined to orders only after aggregation.
 
-## 7. GitHub safety
-Never commit:
-- AWS access keys or secret keys
-- `.env` files
-- Kaggle API credentials
-- raw Olist CSV files
-- Terraform state files
+- `MATCHED`: order exists and the absolute expected/paid difference is at most 0.01.
+- `UNPAID_PENDING`: order exists and paid total is zero.
+- `AMOUNT_MISMATCH`: order exists, a payment exists, and the difference exceeds 0.01.
+- `ORPHAN_PAYMENT`: a valid payment exists without a matching order.
+
+The local output includes orphan-only rows in the reconciliation fact output so that those payments are visible. The monthly order KPI calculation excludes orphan-only rows because they are not actual orders.
+
+## Idempotency and production limitations
+
+The local starter uses natural-key deduplication and deterministic table rewrites. This makes repeated local batch processing reproducible, but it is not a concurrent, transactional multi-writer storage design. A production cloud implementation needs transaction-safe upserts/merges or a carefully coordinated partition-replacement strategy, durable batch/file state, retry handling, and concurrency controls.
+
+## SQL templates
+
+The `sql/` directory contains Athena DDL and analytical query templates. They require the gold Parquet folders to be uploaded to S3 and registered in the Glue Data Catalog before they can run. Replace the example S3 bucket path in the DDL with the real bucket URI. No Athena tables are currently deployed by this repository.
+
+## Demo checklist
+
+See [`demo/demo_script.md`](demo/demo_script.md) for the local demo flow and the evidence to capture. Only describe AWS components as deployed after they have actually been provisioned and tested.
+
+## Repository safety
+
+Do not commit raw Olist CSV files, generated `output/` data, `.venv/`, AWS credentials, Kaggle credentials, `.env` files, or Terraform state. The repository's `.gitignore` is intended to exclude these items; always inspect `git status` before pushing.
+
+## Reference
+
+NIT Calicut Hackathon — Cloud & Data Engineering Track, ChronosLedger problem statement. Dataset: Olist Brazilian E-Commerce Public Dataset.
