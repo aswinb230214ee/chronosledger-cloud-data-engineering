@@ -1,30 +1,34 @@
 # ChronosLedger — Event-Driven Order Reconciliation & SLA Lakehouse
 
-[![Tests](https://github.com/aswinb230214ee/chronosledger-cloud-data-engineering/actions/workflows/tests.yml/badge.svg)](https://github.com/aswinb230214ee/chronosledger-cloud-data-engineering/actions/workflows/tests.yml)
+[![Python tests](https://github.com/aswinb230214ee/chronosledger-cloud-data-engineering/actions/workflows/tests.yml/badge.svg)](https://github.com/aswinb230214ee/chronosledger-cloud-data-engineering/actions/workflows/tests.yml)
 
-A cloud-data-engineering project based on the NIT Calicut ChronosLedger use case and the Olist Brazilian E-Commerce public dataset. The local implementation simulates incremental order and payment ingestion, validates records, quarantines invalid rows, deduplicates by natural keys, reconciles financial totals, calculates delivery SLAs, and produces Parquet analytical outputs.
+A cloud-data-engineering implementation of the NIT Calicut ChronosLedger use case using the Olist Brazilian E-Commerce public dataset.
 
-> **Project status:** The Python pipeline and local automated tests run locally. The AWS architecture in this repository is a design target, not a deployed environment. Do not interpret the architecture diagram or SQL templates as proof of live AWS resources.
+The local Python implementation simulates incremental order and payment ingestion, validates records, quarantines invalid rows, deduplicates natural keys, reconciles financial totals, calculates delivery SLAs and produces Parquet analytical outputs.
 
-## Problem being addressed
+> **Implementation status:** The local pipeline has been run against Olist. Nine automated tests passed in the latest local verification, and the AWS Python files passed compilation checks. The AWS infrastructure is a deployment candidate, not a deployed environment. Do not describe AWS resources as live until deployment and end-to-end cloud testing have actually been completed.
 
-E-commerce order, item, customer, and payment records may arrive in separate batches. Payment confirmations can be delayed, retries can replay duplicate records, malformed rows can arrive, and some payments may refer to orders that do not exist. ChronosLedger simulates these conditions and produces traceable reconciliation and SLA outputs.
+## 1. Business problem
 
-## Implemented capabilities
+E-commerce order, item, customer and payment records may arrive in separate batches. Payment confirmations can be delayed, retries can replay duplicate records, malformed rows can arrive, and some payments may refer to orders that do not exist.
 
-- Deterministic Batch 1 / Batch 2 generation from the four required Olist CSV files.
-- Delayed payment simulation, replayed payment rows, synthetic orphan payments, and injected invalid rows.
+ChronosLedger simulates these conditions and produces traceable financial reconciliation and delivery SLA outputs.
+
+## 2. Implemented capabilities
+
+- Deterministic Batch 1 and Batch 2 generation from the four Olist CSV files.
+- Delayed payment simulation, replayed payment rows, synthetic orphan payments and injected invalid rows.
 - Row-level validation with an `error_reason` quarantine column.
-- Natural-key deduplication for orders, items, payments, and customers.
+- Natural-key deduplication for orders, items, payments and customers.
 - Separate pre-aggregation of items and payments before joining, avoiding many-to-many total inflation.
-- Order reconciliation statuses: `MATCHED`, `UNPAID_PENDING`, `AMOUNT_MISMATCH`, and `ORPHAN_PAYMENT`.
-- Delivery lateness and delay-day calculations, with null SLA values when delivery date is missing.
-- Parquet silver and gold outputs, monthly/state KPIs, and payment-method breakdown.
-- Automated unit and end-to-end tests.
+- Order reconciliation statuses: `MATCHED`, `UNPAID_PENDING`, `AMOUNT_MISMATCH` and `ORPHAN_PAYMENT`.
+- Delivery lateness and delay-day calculations, with null SLA values when delivery dates are missing.
+- Local Parquet silver and gold outputs, monthly/state KPIs and payment-method breakdown.
+- Automated unit, end-to-end and AWS event-handler tests.
 
-## Architecture
+## 3. Architecture
 
-### Local implementation (currently runnable)
+### Local implementation — runnable pipeline
 
 ```mermaid
 flowchart TD
@@ -34,13 +38,13 @@ flowchart TD
     C --> E[Python validation and deduplication]
     D --> E
     E --> F[Silver Parquet tables]
-    E --> G[Quarantine Parquet records with error_reason]
+    E --> G[Quarantine Parquet records]
     F --> H[Reconciliation and SLA calculations]
     H --> I[Gold fact and KPI Parquet tables]
     I --> J[Local verification and SQL-ready analytical data]
 ```
 
-### Intended AWS architecture (design only; not deployed)
+### Intended AWS architecture — design only, not deployed
 
 ```mermaid
 flowchart TD
@@ -48,37 +52,49 @@ flowchart TD
     B -->|ObjectCreated notification| C[SQS ingestion queue]
     C --> D[Lambda event registrar]
     D --> E[(DynamoDB batch/file registry)]
-    E --> F{All required batch files complete?}
+    E --> F{All expected files registered?}
     F -->|No| E
-    F -->|Yes| G[Managed reconciliation / ETL job]
-    G --> H[S3 silver prefix]
+    F -->|Yes| G[AWS Glue ETL job]
+    G --> H[Iceberg silver tables]
     G --> I[S3 quarantine prefix]
-    G --> J[S3 gold prefix]
+    H --> J[Iceberg gold fact and KPI tables]
     J --> K[Glue Data Catalog]
     K --> L[Amazon Athena]
     C -->|Repeated failures| M[SQS dead-letter queue]
+    D --> N[CloudWatch Logs]
+    G --> N
 ```
 
-The AWS flow is a proposed design. It has not been provisioned or demonstrated in AWS. Batch-completion coordination is required so that reconciliation does not run against a partially uploaded batch.
+The AWS event handler registers uploaded objects and uses a completion manifest to determine whether all expected CSV files have arrived. Glue processing starts only after batch completion has been established.
 
-## Technology stack
+The Glue job performs validation, natural-key deduplication, Iceberg `MERGE` operations, reconciliation and KPI generation.
 
-| Area | Technology | Current status |
+The AWS Iceberg tables use the S3 `warehouse/` location and Glue Data Catalog metadata. Quarantine records are written separately.
+
+S3 notifications and SQS messages can be duplicated or arrive out of order. The batch registry and job-start coordination must therefore handle retries and repeated events safely.
+
+## 4. Technology stack
+
+| Area | Technology | Implementation status |
 |---|---|---|
 | Data preparation | Python, Pandas | Implemented locally |
 | Columnar storage | PyArrow / Parquet | Implemented locally |
-| Testing | Pytest | Implemented locally |
-| Cloud object storage | Amazon S3 | Planned |
-| Event queue and failure handling | Amazon SQS + DLQ | Planned |
-| Event processing | AWS Lambda | Planned |
-| Batch state tracking | Amazon DynamoDB | Planned |
-| Catalog and SQL | AWS Glue Data Catalog + Athena | SQL templates prepared; cloud tables not deployed |
-| Infrastructure as Code | Terraform | Design/planning stage |
-| CI | GitHub Actions | Workflow included in this repository |
+| Testing | Pytest | Nine tests passed locally |
+| Cloud object storage | Amazon S3 | Terraform deployment candidate |
+| Event queue and failure handling | Amazon SQS + DLQ | Terraform deployment candidate |
+| Event processing | AWS Lambda | Handler implemented |
+| Batch state tracking | Amazon DynamoDB | Terraform deployment candidate |
+| Managed ETL | AWS Glue 5.1 / Spark | ETL job implemented |
+| Table format | Apache Iceberg | Configured in AWS ETL design |
+| Catalog and SQL | Glue Data Catalog + Athena | SQL templates prepared |
+| Infrastructure as Code | Terraform | Configuration and planning completed locally |
+| CI | GitHub Actions | Test and Python compilation workflow included |
 
-## Dataset
+## 5. Dataset
 
-Download the [Olist Brazilian E-Commerce dataset from Kaggle](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce). Place these four files directly inside `data/raw/`:
+Download the [Olist Brazilian E-Commerce dataset from Kaggle](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce).
+
+Place these four files directly inside `data/raw/`:
 
 - `olist_orders_dataset.csv`
 - `olist_order_items_dataset.csv`
@@ -87,9 +103,11 @@ Download the [Olist Brazilian E-Commerce dataset from Kaggle](https://www.kaggle
 
 The CSV data is not committed to this repository. Follow Kaggle's dataset terms when downloading and using it.
 
-## Run locally on Windows PowerShell
+## 6. Run locally on Windows PowerShell
 
-The commands below use the virtual-environment Python executable directly. This avoids depending on global Python PATH configuration or PowerShell script activation.
+Requirements: Python 3.12+, Git and the four Olist CSV files in `data/raw/`.
+
+Create the virtual environment and install dependencies:
 
 ```powershell
 py -3.12 -m venv .venv
@@ -97,7 +115,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-Put the four CSV files in `data/raw/`, then generate the batches:
+Generate the batches:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts/prepare_batches.py --input-dir data/raw --output-dir data/batches
@@ -107,10 +125,11 @@ Process Batch 1 and Batch 2 in order:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts/run_pipeline.py --batch-dir data/batches/batch_1 --output-dir output
+
 .\.venv\Scripts\python.exe scripts/run_pipeline.py --batch-dir data/batches/batch_2 --output-dir output
 ```
 
-Replay Batch 2 to exercise the idempotency path:
+Replay Batch 2 to exercise the local idempotency path:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts/run_pipeline.py --batch-dir data/batches/batch_2 --output-dir output
@@ -126,10 +145,24 @@ Build the order-level transition report and verify the Parquet outputs:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts/build_transition_audit.py
+
 .\.venv\Scripts\python.exe scripts/verify_outputs.py
 ```
 
-## Output layout
+### Historical local-run results
+
+The locally observed full-dataset results included:
+
+| Metric | Result |
+|---|---:|
+| Orders | 99,441 |
+| Previously pending orders resolved after Batch 2 | 9,635 |
+| Synthetic orphan payments | 1,039 |
+| Quarantined Batch 2 rows | 8,308 |
+
+These are historical local-run results, not AWS results.
+
+## 7. Local output layout
 
 ```text
 output/
@@ -139,7 +172,7 @@ output/
 │   ├── payments/
 │   └── customers/
 ├── quarantine/
-│   └── <table>/                 # Parquet records with error_reason
+│   └── <table>/
 ├── gold/
 │   ├── fact_order_reconciliation/
 │   ├── agg_state_monthly_kpis/
@@ -151,7 +184,11 @@ output/
     └── order_status_transitions.csv
 ```
 
-## Data quality and reconciliation rules
+The local output layout is separate from the AWS Iceberg warehouse layout.
+
+## 8. Data quality and reconciliation rules
+
+### Natural keys
 
 | Table | Natural key |
 |---|---|
@@ -160,31 +197,110 @@ output/
 | Payments | (`order_id`, `payment_sequential`) |
 | Customers | `customer_id` |
 
-Expected order value is calculated as `SUM(price + freight_value)` after item aggregation. Paid value is calculated as `SUM(payment_value)` after payment aggregation. The two aggregates are joined to orders only after aggregation.
+Expected order value is calculated as `SUM(price + freight_value)` after item aggregation. Paid value is calculated as `SUM(payment_value)` after payment aggregation.
 
-- `MATCHED`: order exists and the absolute expected/paid difference is at most 0.01.
-- `UNPAID_PENDING`: order exists and paid total is zero.
-- `AMOUNT_MISMATCH`: order exists, a payment exists, and the difference exceeds 0.01.
-- `ORPHAN_PAYMENT`: a valid payment exists without a matching order.
+The two aggregates are joined to orders only after aggregation, avoiding many-to-many total inflation.
 
-The local output includes orphan-only rows in the reconciliation fact output so that those payments are visible. The monthly order KPI calculation excludes orphan-only rows because they are not actual orders.
+### Reconciliation statuses
 
-## Idempotency and production limitations
+- `MATCHED`: The order exists and the absolute expected/paid difference is at most 0.01.
+- `UNPAID_PENDING`: The order exists and its paid total is zero.
+- `AMOUNT_MISMATCH`: The order exists, a payment exists, and the difference exceeds 0.01.
+- `ORPHAN_PAYMENT`: A valid payment exists without a matching order.
 
-The local starter uses natural-key deduplication and deterministic table rewrites. This makes repeated local batch processing reproducible, but it is not a concurrent, transactional multi-writer storage design. A production cloud implementation needs transaction-safe upserts/merges or a carefully coordinated partition-replacement strategy, durable batch/file state, retry handling, and concurrency controls.
+The local output includes orphan-only rows in the reconciliation fact output so that those payments remain visible. Monthly order KPI calculations exclude orphan-only rows because they are not actual orders.
 
-## SQL templates
+## 9. Idempotency and production limitations
 
-The `sql/` directory contains Athena DDL and analytical query templates. They require the gold Parquet folders to be uploaded to S3 and registered in the Glue Data Catalog before they can run. Replace the example S3 bucket path in the DDL with the real bucket URI. No Athena tables are currently deployed by this repository.
+The local pipeline uses natural-key deduplication and deterministic table rewrites. This makes repeated local batch processing reproducible, but it is not a concurrent, transactional multi-writer storage design.
 
-## Demo checklist
+The AWS implementation uses Iceberg `MERGE` operations for natural-key upserts and incremental reconciliation updates. Runtime testing is still required for repeated notifications, empty CSV inputs, concurrent or repeated job starts, delayed payment updates and retry handling.
 
-See [`demo/demo_script.md`](demo/demo_script.md) for the local demo flow and the evidence to capture. Only describe AWS components as deployed after they have actually been provisioned and tested.
+Local test success does not establish successful cloud deployment.
 
-## Repository safety
+## 10. SQL templates and analytics
 
-Do not commit raw Olist CSV files, generated `output/` data, `.venv/`, AWS credentials, Kaggle credentials, `.env` files, or Terraform state. The repository's `.gitignore` is intended to exclude these items; always inspect `git status` before pushing.
+The `sql/` directory contains Athena DDL and analytical query templates for:
 
-## Reference
+- Reconciliation status summaries.
+- Monthly state-level KPIs.
+- Payment-method breakdown.
+- Unpaid and mismatched orders.
+- Late-delivery analysis.
+- Partition-pruning comparisons.
 
-NIT Calicut Hackathon — Cloud & Data Engineering Track, ChronosLedger problem statement. Dataset: Olist Brazilian E-Commerce Public Dataset.
+For the AWS Iceberg design, the Glue ETL job must first create and populate the catalogued silver and gold tables.
+
+The `03_payment_method_breakdown.sql` script creates an Athena view over `silver_payments`. Run it after that table exists.
+
+**Important:** `01_create_gold_tables.sql` contains legacy external-Parquet DDL with placeholder S3 paths. It is not the authoritative table-creation mechanism for the current AWS Iceberg design. Review and adapt it before use. Do not run it unchanged alongside the Iceberg table definitions.
+
+The monthly KPI display query uses the already aggregated KPI table directly; avoid aggregating those KPI percentages and customer counts a second time without a defined aggregation requirement.
+
+## 11. AWS deployment candidate
+
+See [docs/aws-deployment.md](docs/aws-deployment.md) for deployment preparation.
+
+The Terraform configuration describes:
+
+- A private encrypted S3 bucket with a bronze lifecycle expiration policy.
+- S3 ObjectCreated notifications routed through an SQS standard queue.
+- An SQS dead-letter queue with a redrive policy.
+- A Lambda event registrar.
+- A DynamoDB batch/file registry with on-demand billing.
+- An AWS Glue 5.1 Spark job using Apache Iceberg format v2.
+- A Glue Data Catalog database.
+- An Athena workgroup with a per-query scanned-bytes cutoff.
+- IAM execution roles and policies.
+- CloudWatch log groups and a DLQ alarm.
+
+These are intended resources, not proof of a live AWS environment. Terraform validation and planning do not create resources or demonstrate successful runtime behavior.
+
+### AWS cost and deployment safety
+
+AWS resources can incur charges. Credits may be limited, may expire, or may not cover every service. Glue and Athena usage can incur charges. Budget alerts are not hard spending caps.
+
+The adult billing owner must review pricing, credit eligibility and possible charges and explicitly approve deployment before `terraform apply` or uploading data to AWS.
+
+## 12. Demo checklist
+
+For the local demo, see [demo/demo_script.md](demo/demo_script.md).
+
+For the AWS release and hackathon presentation, see:
+
+- [Final demo runbook](docs/final-demo-runbook.md)
+- [Judge questions and answers](docs/judge-qa.md)
+- [Presentation speaker notes](docs/presentation-speaker-notes.md)
+- [AWS architecture](docs/aws-architecture.md)
+- [AWS deployment guide](docs/aws-deployment.md)
+
+Only describe AWS components as deployed after verifying the actual AWS console, CLI, Glue job, Athena query and SQS dead-letter queue evidence.
+
+## 13. Repository layout
+
+```text
+src/                  Local Pandas implementation
+scripts/              Batch generation, local execution and AWS uploader
+lambda_src/           S3/SQS manifest registrar
+glue_jobs/            AWS Glue Spark/Iceberg ETL job
+terraform/            Infrastructure as Code
+sql/                  Athena serving and partition-pruning queries
+demo/                 Local demonstration script
+docs/                 Architecture, decisions, deployment and demo runbooks
+tests/                Local and Lambda-handler tests
+```
+
+## 14. Data and repository safety
+
+- Do not commit raw Olist CSV files or generated local output data.
+- Never commit AWS credentials, Kaggle credentials, `.aws/`, `.env` files or Terraform state.
+- Do not commit Terraform plans or local `.tfvars` files.
+- Use IAM Identity Center or short-lived AWS credentials locally.
+- GitHub Actions runs tests and Python compilation checks; it does not require AWS credentials.
+- Inspect `git status` before committing or pushing.
+
+## 15. Reference
+
+NIT Calicut Hackathon — Cloud & Data Engineering Track, ChronosLedger problem statement.
+
+Dataset: Olist Brazilian E-Commerce Public Dataset.

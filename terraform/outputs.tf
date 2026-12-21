@@ -1,0 +1,10 @@
+output "aws_account_id" { value = data.aws_caller_identity.current.account_id }
+output "aws_region" { value = var.aws_region }
+output "lake_bucket_name" { value = aws_s3_bucket.lake.bucket }
+output "ingestion_queue_url" { value = aws_sqs_queue.ingestion.id }
+output "dlq_url" { value = aws_sqs_queue.dlq.id }
+output "batch_registry_table" { value = aws_dynamodb_table.batch_registry.name }
+output "lambda_function_name" { value = aws_lambda_function.registrar.function_name }
+output "glue_job_name" { value = aws_glue_job.etl.name }
+output "glue_database" { value = aws_glue_catalog_database.chronosledger.name }
+output "athena_workgroup" { value = aws_athena_workgroup.chronosledger.name }

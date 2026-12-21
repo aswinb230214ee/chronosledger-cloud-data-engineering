@@ -1,0 +1,5 @@
+# Copy to terraform.tfvars locally. Do not commit terraform.tfvars.
+expected_account_id = "REPLACE_WITH_YOUR_12_DIGIT_PROJECT_ACCOUNT_ID"
+aws_region          = "ap-south-1"
+project_name        = "chronosledger"
+bronze_expiration_days = 30
